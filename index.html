@@ -22,9 +22,33 @@
     display: block;
   }
   /* 瞳孔的平順移動完全交給 JS 的 requestAnimationFrame 緩動處理 */
+
+  /* 手機體感啟用提示（只在 iOS 需要點一下授權時才顯示；桌面/Android 不出現） */
+  #tap-hint {
+    display: none;
+    position: fixed;
+    left: 50%; bottom: 32px;
+    transform: translateX(-50%);
+    padding: 12px 22px;
+    background: #38393A; color: #f2f0eb;
+    border-radius: 999px;
+    font: 500 15px/1.4 -apple-system, "PingFang TC", "Noto Sans TC", sans-serif;
+    text-align: center; white-space: nowrap;
+    box-shadow: 0 6px 20px rgba(0,0,0,.18);
+    cursor: pointer; user-select: none; -webkit-user-select: none;
+    animation: bob 1.6s ease-in-out infinite;
+  }
+  #tap-hint small { display: block; opacity: .65; font-size: 12px; margin-top: 2px; }
+  @keyframes bob {
+    0%, 100% { transform: translateX(-50%) translateY(0); }
+    50%      { transform: translateX(-50%) translateY(-5px); }
+  }
 </style>
 </head>
 <body>
+
+<!-- iOS 需使用者手勢才能授權體感感應器，點一下才啟用；桌面/Android 不會顯示 -->
+<div id="tap-hint">👆 點一下啟用「體感」<small>晃手機讓貓咪暈</small></div>
 
 <svg id="cat" width="364" height="369" viewBox="0 0 364 369" fill="none" xmlns="http://www.w3.org/2000/svg">
 <path d="M181.93 355.285C282.408 355.285 363.861 281.277 363.861 189.984C363.861 98.6907 282.408 24.6829 181.93 24.6829C81.453 24.6829 0 98.6907 0 189.984C0 281.277 81.453 355.285 181.93 355.285Z" fill="#38393A"/>
@@ -81,6 +105,14 @@
   const DIZZY_DUR = 1700;     // 暈眩表情停留時長（毫秒）
   // 暈眩落定時左右瞳孔的位置（取自 SV-Cat-2.svg：左內下、右內上）
   const DIZZY = [{ x: 20, y: 10 }, { x: -20, y: -10 }];
+
+  // ── 手機體感參數（傾斜看方向＋甩動變暈）────────
+  const TILT_MAX_DEG = 28;                    // 傾斜到這個角度，瞳孔就到最大位移
+  const TILT_GAIN = MAX_TRAVEL / TILT_MAX_DEG;// 每度傾斜換算多少瞳孔位移
+  const TILT_X_SIGN = 1;                      // 若「左右」跟直覺相反，改成 -1
+  const TILT_Y_SIGN = 1;                      // 若「上下」跟直覺相反，改成 -1
+  const MOTION_MIN_ACC = 6;                   // 認定「甩動」的最低加速度（m/s²，越小越容易觸發）
+  const MOTION_PUSH = 1.6;                    // 甩動時瞳孔被「甩」出去的力道
   // ─────────────────────────────────────────────
 
   const state = eyes.map(() => ({ cx: 0, cy: 0 }));
@@ -135,8 +167,85 @@
   window.addEventListener('pointermove', (e) => onMove(e.clientX, e.clientY), { passive: true });
   window.addEventListener('pointerdown', (e) => onMove(e.clientX, e.clientY), { passive: true });
 
+  // ── 手機體感輸入 ─────────────────────────────
+  // gazeMode：'pointer'＝桌面滑鼠/手指拖曳；'tilt'＝手機體感（一旦收到傾斜事件就切過去）
+  let gazeMode = 'pointer';
+  let tiltDX = 0, tiltDY = 0;          // 相對「啟用當下」基準的傾斜量（度）
+  let gammaBase = null, betaBase = null;
+  let shakePushX = 0, shakePushY = 0;  // 甩動當下瞳孔被甩出去的暫時位移（會逐幀衰減回 0）
+
+  // 傾斜 → 讓兩顆瞳孔一起往傾斜方向滾（像眼球裡有顆會滾的珠子）
+  function onOrientation(e) {
+    if (e.gamma === null || e.beta === null) return;
+    if (gammaBase === null) { gammaBase = e.gamma; betaBase = e.beta; } // 第一筆讀值當「正中」基準
+    gazeMode = 'tilt';
+    tiltDX = (e.gamma - gammaBase) * TILT_X_SIGN;  // 左右傾斜
+    tiltDY = (e.beta  - betaBase ) * TILT_Y_SIGN;  // 前後傾斜
+  }
+
+  // 甩動 → 累積能量觸發暈眩，並把瞳孔往甩的方向彈（沿用桌面「變向」判定邏輯）
+  let mGravX = 0, mGravY = 0, mHasBase = false;
+  let mPrevLX = 0, mPrevLY = 0, mPrevMag = 0;
+  function onMotion(e) {
+    let lx, ly;
+    const acc = e.acceleration;
+    if (acc && acc.x !== null) {           // 已去除重力的線性加速度（最理想）
+      lx = acc.x; ly = acc.y;
+    } else {                                // 退而求其次：含重力，用低通估出重力再扣掉
+      const a = e.accelerationIncludingGravity;
+      if (!a || a.x === null) return;
+      if (!mHasBase) { mGravX = a.x; mGravY = a.y; mHasBase = true; }
+      mGravX = mGravX * 0.9 + a.x * 0.1;
+      mGravY = mGravY * 0.9 + a.y * 0.1;
+      lx = a.x - mGravX; ly = a.y - mGravY;
+    }
+    const mag = Math.hypot(lx, ly);
+
+    // 甩動中把瞳孔往加速度方向甩（裝置 y 軸與螢幕 y 相反 → 取負）
+    if (phase === 'follow' && mag > MOTION_MIN_ACC) {
+      shakePushX = clamp(shakePushX + lx * MOTION_PUSH * 0.2, -MAX_TRAVEL, MAX_TRAVEL);
+      shakePushY = clamp(shakePushY - ly * MOTION_PUSH * 0.2, -MAX_TRAVEL, MAX_TRAVEL);
+    }
+
+    // 動畫進行中不累積能量並重置追蹤 → 暈完要重新甩一輪才會再暈（防連環暈）
+    if (phase !== 'follow') { mPrevLX = 0; mPrevLY = 0; mPrevMag = 0; return; }
+    const reversed = (lx * mPrevLX + ly * mPrevLY) < 0;         // 變向＝與上一段加速度夾角 > 90°
+    const strong = mag > MOTION_MIN_ACC && mPrevMag > MOTION_MIN_ACC;
+    if (strong && reversed) shakeEnergy += Math.min(3, mag / MOTION_MIN_ACC);
+    if (mag > 1) { mPrevLX = lx; mPrevLY = ly; mPrevMag = mag; }
+    if (shakeEnergy >= SHAKE_TRIGGER) { shakeEnergy = 0; setPhase('spin'); }
+  }
+
+  // 啟用感應器：iOS 13+ 需使用者點一下授權；Android/其他直接掛上（桌面沒有感應器則永不觸發，無害）
+  const hint = document.getElementById('tap-hint');
+  function attachSensors() {
+    window.addEventListener('deviceorientation', onOrientation);
+    window.addEventListener('devicemotion', onMotion);
+  }
+  const needPerm = typeof DeviceOrientationEvent !== 'undefined'
+                && typeof DeviceOrientationEvent.requestPermission === 'function';
+  if (needPerm) {
+    hint.style.display = 'block';
+    hint.addEventListener('click', async () => {
+      try {
+        const r1 = await DeviceOrientationEvent.requestPermission();
+        if (typeof DeviceMotionEvent !== 'undefined'
+            && typeof DeviceMotionEvent.requestPermission === 'function') {
+          await DeviceMotionEvent.requestPermission();
+        }
+        if (r1 === 'granted') { attachSensors(); hint.style.display = 'none'; }
+        else { hint.innerHTML = '體感被拒絕<small>可用手指拖曳玩</small>'; }
+      } catch (err) {
+        hint.innerHTML = '體感無法啟用<small>可用手指拖曳玩</small>';
+      }
+    });
+  } else {
+    attachSensors();
+  }
+
   const easeOut = (t) => 1 - (1 - t) * (1 - t);
   const lerp = (a, b, k) => a + (b - a) * k;
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
   let lastFrameT = performance.now();
 
@@ -170,18 +279,32 @@
       if (now - phaseStart > DIZZY_DUR) { shakeEnergy = 0; setPhase('follow'); }
 
     } else { // follow
-      eyes.forEach((eye, i) => {
-        const r = eye.socket.getBoundingClientRect();
-        const cx = r.left + r.width / 2;
-        const cy = r.top + r.height / 2;
-        const dx = mouseX - cx;
-        const dy = mouseY - cy;
-        const dist = Math.hypot(dx, dy);
-        const ang = Math.atan2(dy, dx);
-        const travel = Math.min(MAX_TRAVEL, dist / RAMP);
-        state[i].cx = lerp(state[i].cx, Math.cos(ang) * travel, smooth(0.2));
-        state[i].cy = lerp(state[i].cy, Math.sin(ang) * travel, smooth(0.2));
-      });
+      if (gazeMode === 'tilt') {
+        // 體感：由傾斜算出「共用」的瞳孔位移，兩眼一起平行滾動；再疊加甩動被甩出去的位移
+        const tx = clamp(tiltDX * TILT_GAIN + shakePushX, -MAX_TRAVEL, MAX_TRAVEL);
+        const ty = clamp(tiltDY * TILT_GAIN + shakePushY, -MAX_TRAVEL, MAX_TRAVEL);
+        eyes.forEach((eye, i) => {
+          state[i].cx = lerp(state[i].cx, tx, smooth(0.2));
+          state[i].cy = lerp(state[i].cy, ty, smooth(0.2));
+        });
+      } else {
+        // 桌面：兩顆瞳孔各自朝游標轉
+        eyes.forEach((eye, i) => {
+          const r = eye.socket.getBoundingClientRect();
+          const cx = r.left + r.width / 2;
+          const cy = r.top + r.height / 2;
+          const dx = mouseX - cx;
+          const dy = mouseY - cy;
+          const dist = Math.hypot(dx, dy);
+          const ang = Math.atan2(dy, dx);
+          const travel = Math.min(MAX_TRAVEL, dist / RAMP);
+          state[i].cx = lerp(state[i].cx, Math.cos(ang) * travel, smooth(0.2));
+          state[i].cy = lerp(state[i].cy, Math.sin(ang) * travel, smooth(0.2));
+        });
+      }
+      // 甩動被甩出去的位移逐幀衰減回 0（沒繼續甩就慢慢歸位）
+      shakePushX = lerp(shakePushX, 0, smooth(0.15));
+      shakePushY = lerp(shakePushY, 0, smooth(0.15));
       mouthOpacity = lerp(mouthOpacity, 0, smooth(0.2));
       shakeEnergy *= Math.pow(SHAKE_DECAY, fdt / 16.667); // 沒繼續甩就依時間衰減冷卻
     }
