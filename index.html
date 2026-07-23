@@ -22,33 +22,9 @@
     display: block;
   }
   /* 瞳孔的平順移動完全交給 JS 的 requestAnimationFrame 緩動處理 */
-
-  /* 手機體感啟用提示（只在 iOS 需要點一下授權時才顯示；桌面/Android 不出現） */
-  #tap-hint {
-    display: none;
-    position: fixed;
-    left: 50%; bottom: 32px;
-    transform: translateX(-50%);
-    padding: 12px 22px;
-    background: #38393A; color: #f2f0eb;
-    border-radius: 999px;
-    font: 500 15px/1.4 -apple-system, "PingFang TC", "Noto Sans TC", sans-serif;
-    text-align: center; white-space: nowrap;
-    box-shadow: 0 6px 20px rgba(0,0,0,.18);
-    cursor: pointer; user-select: none; -webkit-user-select: none;
-    animation: bob 1.6s ease-in-out infinite;
-  }
-  #tap-hint small { display: block; opacity: .65; font-size: 12px; margin-top: 2px; }
-  @keyframes bob {
-    0%, 100% { transform: translateX(-50%) translateY(0); }
-    50%      { transform: translateX(-50%) translateY(-5px); }
-  }
 </style>
 </head>
 <body>
-
-<!-- iOS 需使用者手勢才能授權體感感應器，點一下才啟用；桌面/Android 不會顯示 -->
-<div id="tap-hint">👆 點一下啟用「體感」<small>晃手機讓貓咪暈</small></div>
 
 <svg id="cat" width="364" height="369" viewBox="0 0 364 369" fill="none" xmlns="http://www.w3.org/2000/svg">
 <path d="M181.93 355.285C282.408 355.285 363.861 281.277 363.861 189.984C363.861 98.6907 282.408 24.6829 181.93 24.6829C81.453 24.6829 0 98.6907 0 189.984C0 281.277 81.453 355.285 181.93 355.285Z" fill="#38393A"/>
@@ -111,7 +87,8 @@
   const TILT_GAIN = MAX_TRAVEL / TILT_MAX_DEG;// 每度傾斜換算多少瞳孔位移
   const TILT_X_SIGN = 1;                      // 若「左右」跟直覺相反，改成 -1
   const TILT_Y_SIGN = 1;                      // 若「上下」跟直覺相反，改成 -1
-  const MOTION_MIN_ACC = 6;                   // 認定「甩動」的最低加速度（m/s²，越小越容易觸發）
+  const MOTION_MIN_ACC = 5;                   // 認定「甩動」的最低加速度（m/s²，越小越容易觸發）
+  const MOTION_TRIGGER = 4;                   // 手機甩動累積到多少能量就暈（＜桌面 SHAKE_TRIGGER，手機更靈敏；只影響手機）
   const MOTION_PUSH = 1.6;                    // 甩動時瞳孔被「甩」出去的力道
   // ─────────────────────────────────────────────
 
@@ -213,11 +190,10 @@
     const strong = mag > MOTION_MIN_ACC && mPrevMag > MOTION_MIN_ACC;
     if (strong && reversed) shakeEnergy += Math.min(3, mag / MOTION_MIN_ACC);
     if (mag > 1) { mPrevLX = lx; mPrevLY = ly; mPrevMag = mag; }
-    if (shakeEnergy >= SHAKE_TRIGGER) { shakeEnergy = 0; setPhase('spin'); }
+    if (shakeEnergy >= MOTION_TRIGGER) { shakeEnergy = 0; setPhase('spin'); }
   }
 
-  // 啟用感應器：iOS 13+ 需使用者點一下授權；Android/其他直接掛上（桌面沒有感應器則永不觸發，無害）
-  const hint = document.getElementById('tap-hint');
+  // 啟用感應器：Android/桌面直接掛上（桌面沒有感應器則永不觸發，無害）
   function attachSensors() {
     window.addEventListener('deviceorientation', onOrientation);
     window.addEventListener('devicemotion', onMotion);
@@ -225,20 +201,22 @@
   const needPerm = typeof DeviceOrientationEvent !== 'undefined'
                 && typeof DeviceOrientationEvent.requestPermission === 'function';
   if (needPerm) {
-    hint.style.display = 'block';
-    hint.addEventListener('click', async () => {
+    // iOS 13+：授權必須由使用者手勢觸發，但不放可見按鈕 → 用「第一次觸碰畫面」當那個手勢，使用者無感
+    const enableOnce = async () => {
+      window.removeEventListener('pointerdown', enableOnce);
+      window.removeEventListener('touchend', enableOnce);
       try {
-        const r1 = await DeviceOrientationEvent.requestPermission();
-        if (typeof DeviceMotionEvent !== 'undefined'
-            && typeof DeviceMotionEvent.requestPermission === 'function') {
-          await DeviceMotionEvent.requestPermission();
-        }
-        if (r1 === 'granted') { attachSensors(); hint.style.display = 'none'; }
-        else { hint.innerHTML = '體感被拒絕<small>可用手指拖曳玩</small>'; }
-      } catch (err) {
-        hint.innerHTML = '體感無法啟用<small>可用手指拖曳玩</small>';
-      }
-    });
+        // 兩個請求都在手勢當下同步發出（避免 await 後失去 user gesture 資格），再一起等結果
+        const p1 = DeviceOrientationEvent.requestPermission();
+        const p2 = (typeof DeviceMotionEvent !== 'undefined'
+                    && typeof DeviceMotionEvent.requestPermission === 'function')
+                   ? DeviceMotionEvent.requestPermission() : Promise.resolve('granted');
+        const [r1] = await Promise.all([p1, p2]);
+        if (r1 === 'granted') attachSensors();  // 被拒也沒關係：手指拖曳仍可玩
+      } catch (err) { /* 忽略：退回手指拖曳 */ }
+    };
+    window.addEventListener('pointerdown', enableOnce);
+    window.addEventListener('touchend', enableOnce);
   } else {
     attachSensors();
   }
