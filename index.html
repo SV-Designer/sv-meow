@@ -48,8 +48,6 @@
 </g>
 <circle id="pupil-right" cx="268.279" cy="192.78" r="10.5" fill="#221E1F"/>
 <path id="mouth-normal" d="M169.235 244.277C173.347 247.756 182.71 247.577 187.603 246.829C188.839 246.634 195.097 245.594 195.422 243.952C195.747 242.31 189.912 237.58 188.871 236.231C186.839 233.581 185.62 231.029 184.287 227.794C182.304 222.966 181.946 223.909 179.785 228.184C178.159 231.387 176.16 234.881 173.77 237.32C172.616 238.506 166.699 241.871 168.958 243.936" fill="#221E1F"/>
-<!-- 暈眩時才出現的「張嘴」，排在白色鬍鬚墊之前＝畫在底層，平常 opacity=0 隱藏 -->
-<ellipse id="dizzy-mouth" cx="182" cy="240.491" rx="16" ry="14.5" fill="#221E1F" opacity="0"/>
 <path id="whisker-left" d="M161.184 248.981C174.148 246.992 183.348 236.841 181.733 226.308C180.117 215.775 168.298 208.848 155.333 210.836C142.368 212.825 133.168 222.976 134.784 233.509C136.399 244.042 148.219 250.969 161.184 248.981Z" fill="white"/>
 <path id="whisker-right" d="M229.064 233.479C230.68 222.946 221.479 212.795 208.515 210.807C195.55 208.818 183.73 215.745 182.115 226.278C180.499 236.812 189.699 246.963 202.664 248.951C215.629 250.94 227.448 244.013 229.064 233.479Z" fill="white"/>
 <path id="nose" d="M181.784 229.582C186.821 229.582 190.904 225.499 190.904 220.463C190.904 215.427 186.821 211.344 181.784 211.344C176.748 211.344 172.665 215.427 172.665 220.463C172.665 225.499 176.748 229.582 181.784 229.582Z" fill="#221E1F"/>
@@ -66,6 +64,10 @@
 <!-- 眉毛（原本靜止的白色細弧，2026-07-24 起由 JS 加 transform 讓它隨視線與暈眩表情動） -->
 <path id="brow-left" d="M97.1262 135.545C102.946 135.577 108.31 137.365 112.683 140.34C110.114 134.716 104.132 130.749 97.1587 130.717C90.1851 130.668 84.1706 134.553 81.521 140.145C85.9262 137.219 91.3067 135.512 97.1262 135.545Z" fill="white"/>
 <path id="brow-right" d="M266.784 135.545C272.603 135.577 277.968 137.365 282.34 140.34C279.772 134.716 273.79 130.749 266.816 130.717C259.843 130.668 253.828 134.553 251.179 140.145C255.584 137.219 260.964 135.512 266.784 135.545Z" fill="white"/>
+<!-- 互動熱區（透明、永不移動）：偵測 hover／點擊；與會動的視覺圖層分離，避免動畫位移造成 hover 抖動。fill=none + pointer-events=all＝看不見但整塊可觸發。鼻子熱區排最後＝在最上層，與鬍鬚墊中央重疊處由鼻子勝出 -->
+<ellipse id="hit-whisker-left"  cx="158" cy="230" rx="24" ry="20" fill="none" pointer-events="all"/>
+<ellipse id="hit-whisker-right" cx="206" cy="230" rx="24" ry="20" fill="none" pointer-events="all"/>
+<circle  id="hit-nose" cx="181.784" cy="220.463" r="14" fill="none" pointer-events="all"/>
 </svg>
 
 <script>
@@ -75,7 +77,6 @@
     { pupil: document.getElementById('pupil-right'), socket: document.getElementById('eye-right'), light: document.getElementById('eye-light-right') },
   ];
   const LIGHT_FOLLOW = 0.22;  // 「受光圓」跟瞳孔同向移動的比例 → 月牙陰影隨視線變厚薄/位置（越小＝陰影動態越小；0＝固定、負值＝反向）
-  const dizzyMouth = document.getElementById('dizzy-mouth');
   const normalMouth = document.getElementById('mouth-normal');
   // 眉毛：ox/oy＝各自的旋轉支點（眉毛中心），rotate 時繞這裡轉才自然
   const brows = [
@@ -83,12 +84,13 @@
     { el: document.getElementById('brow-right'), ox: 267, oy: 135 },
   ];
   const browState = { tx: 0, ty: 0, r: [0, 0] };
+  const browRaise = [0, 0];  // 各眉「反邊鬍鬚 hover」的上挑量（0→1 緩動；索引 0＝左眉、1＝右眉）
 
   // 生命感晃動：耳朵繞耳根旋轉、鼻子＋嘴巴一起微幅平移（游標/手指/傾斜移動時被「甩」動、再彈性回正）
   const earLeftEl  = document.getElementById('ear-left');
   const earRightEl = document.getElementById('ear-right');
-  // 嘴巴（正常嘴＋下嘴唇）套同一個 translate 一起晃；鼻子改成單獨微微縮放（脈動），故不放進這組
-  const snoutEls = [normalMouth, document.getElementById('mouth-lower')];
+  // 下嘴唇跟著口鼻一起平移晃動；上嘴（mouth-normal）另外處理（多一層垂直拉長＝暈眩微張）；鼻子單獨脈動
+  const mouthLowerEl = document.getElementById('mouth-lower');
   const noseEl = document.getElementById('nose');
   const NOSE_CX = 181.784, NOSE_CY = 220.463;  // 鼻子中心＝縮放支點（取自 #nose 圓弧圓心）
   // 鬍鬚墊（鼻子兩側白墊）：跟鼻子脈動同源，移動時橫向壓扁＋縱向微脹＝被擠壓感；繞各自中心 squash
@@ -98,6 +100,23 @@
   ];
   const EAR_L_PIVOT = '65 118';   // 左耳旋轉支點（耳根，靠近與頭相接處）
   const EAR_R_PIVOT = '299 118';  // 右耳＝鏡射（364-65）
+
+  // 鼻子鬥雞眼：hover 鼻子＝維持；點一下＝維持 CROSS_CLICK_DUR 後放開
+  let crossHover = false;
+  let crossClickUntil = 0;
+  const hitNose = document.getElementById('hit-nose');
+  hitNose.addEventListener('pointerenter', () => { crossHover = true; });
+  hitNose.addEventListener('pointerleave', () => { crossHover = false; });
+  hitNose.addEventListener('pointerdown', () => { crossClickUntil = performance.now() + CROSS_CLICK_DUR; });
+
+  // 鬍鬚墊 hover：各自綁定透明熱區，hv（0→1）緩動驅動該側上移＋擠壓
+  whiskers[0].hit = document.getElementById('hit-whisker-left');
+  whiskers[1].hit = document.getElementById('hit-whisker-right');
+  whiskers.forEach((w) => {
+    w.hover = false; w.hv = 0;
+    w.hit.addEventListener('pointerenter', () => { w.hover = true; });
+    w.hit.addEventListener('pointerleave', () => { w.hover = false; });
+  });
 
   // ── 可調手感參數 ─────────────────────────────
   const MAX_TRAVEL = 27;      // 跟隨時瞳孔最大平移（SVG 單位；瞳孔 r=10.5＋27=37.5 仍在眼白 r≈41 內）
@@ -130,16 +149,37 @@
   const NOSE_SCALE_AMP = 0.07;// 鼻子縮放的最大幅度（0.07＝最多脹大 7%）
   const WHISKER_SQUEEZE = 0.05;// 鬍鬚墊被擠壓的最大幅度（0.05＝最多橫向壓 5%；縱向脹一半）
   const FACE_LEAN    = 0.08;  // 口鼻隨視線方向的輕微飄移（生命感的「靜態」成分）
+  const MOUTH_OPEN_AMP = 0.4; // 暈眩時嘴巴垂直拉長的最大幅度（0.4＝最多變高 40%＝微微張開；打轉時漸進到此值，想更開就調大）
+  const MOUTH_PIVOT_Y  = 230; // 嘴巴拉長的支點 y（取上嘴上緣＝往下延伸像下巴掉下來，上緣不動）
+  // ── 鼻子鬥雞眼＋鬍鬚 hover 參數 ──
+  const CROSS = [{ x: 23, y: 8 }, { x: -23, y: 8 }];  // 鬥雞眼：左瞳往右、右瞳往左＝一起往鼻子聚（內；x 越大越鬥、y 越小越往上；√(23²+8²)=24.4<MAX_TRAVEL 27 仍在眼白內）
+  const CROSS_CLICK_DUR = 650;    // 點一下鼻子後鬥雞眼維持的時長（毫秒）；hover 則是停在鼻子上就維持
+  const NOSE_PULSE_AMP   = 0.11;  // hover 鼻子時鼻子來回縮放的幅度（＞游標移動的 NOSE_SCALE_AMP=0.07＝停在鼻子上脈動更明顯）
+  const NOSE_PULSE_PERIOD = 760;  // hover 縮放脈動的週期（毫秒，越小跳越快）
+  const NOSE_HOVER_LIFT   = 5;    // hover 鼻子時鼻子＋鬍鬚墊＋嘴巴整組上移量（SVG 單位；移開復原）
+  const WHISKER_LIFT     = 4;     // hover 該側鬍鬚墊時上移量（SVG 單位；微上移）
+  const WHISKER_HOVER_SQ = 0.09;  // hover 該側鬍鬚墊被擠壓幅度（橫向壓、縱向微脹＝被擠壓感）
+  const GAZE_TRAVEL   = 22;    // hover 鬍鬚墊時兩瞳「看向」它的位移量（＜MAX_TRAVEL，仍在眼白內）
+  const BROW_RAISE    = 7;     // hover 鬍鬚墊時「反邊」眉毛上挑的上移量（SVG 單位）
+  const BROW_RAISE_ROT = 10;   // 反邊眉毛上挑的角度（外八挑起感）
   // ─────────────────────────────────────────────
+  // 兩眼白中心（SVG 座標）＝算「看向某點」的瞳孔位移用；hover 左/右鬍鬚墊時兩瞳都轉向該墊中心
+  const EYE_C = [{ x: 95.5817, y: 192.78 }, { x: 268.279, y: 192.78 }];
+  const gazeAt = (tx, ty) => EYE_C.map((e) => {
+    const dx = tx - e.x, dy = ty - e.y, d = Math.hypot(dx, dy) || 1;
+    return { x: dx / d * GAZE_TRAVEL, y: dy / d * GAZE_TRAVEL };
+  });
+  const GAZE_W = [gazeAt(158, 230), gazeAt(206, 230)];  // 索引 0＝hover 左墊、1＝hover 右墊 時的兩瞳目標位移
 
   const state = eyes.map(() => ({ cx: 0, cy: 0 }));
   let mouseX = window.innerWidth / 2;
   let mouseY = window.innerHeight / 2;
-  let mouthOpacity = 0;
+  let mouthOpen = 0;   // 嘴巴拉長量（0＝閉合正常嘴；1＝暈眩微張到底）；打轉時隨進度漸增
 
   // 生命感彈簧：由「平均視線位置」的逐幀變化驅動（游標/手指/傾斜移動都算），會震盪後回正
   let wobX = 0, wobY = 0, wobVX = 0, wobVY = 0;
   let prevAvgCx = 0, prevAvgCy = 0;
+  let noseHv = 0;   // hover 鼻子的量（0→1 緩動）：驅動鼻子縮放脈動的強度，離開就淡出停止
 
   // 狀態機：follow（跟游標）→ spin（打轉）→ dizzy（暈眩定格）→ follow
   let phase = 'follow';
@@ -289,7 +329,7 @@
         state[i].cx = DIZZY[i].x + Math.cos(a) * radius;
         state[i].cy = DIZZY[i].y + Math.sin(a) * radius;
       });
-      mouthOpacity = lerp(mouthOpacity, 0, smooth(0.2));
+      mouthOpen = p;   // 眼球邊快轉、嘴巴隨打轉進度（0→1）慢慢被拉長微張
       if (t >= 1) setPhase('dizzy');
 
     } else if (phase === 'dizzy') {
@@ -297,11 +337,26 @@
         state[i].cx = lerp(state[i].cx, DIZZY[i].x, smooth(0.18));
         state[i].cy = lerp(state[i].cy, DIZZY[i].y, smooth(0.18));
       });
-      mouthOpacity = lerp(mouthOpacity, 1, smooth(0.22));
+      mouthOpen = lerp(mouthOpen, 1, smooth(0.22));   // 暈眩定格：嘴巴維持微張
       if (now - phaseStart > DIZZY_DUR) { shakeEnergy = 0; setPhase('follow'); }
 
     } else { // follow
-      if (gazeMode === 'tilt') {
+      const crossActive = crossHover || now < crossClickUntil;
+      const gazeW = whiskers[0].hover ? 0 : (whiskers[1].hover ? 1 : -1);  // hover 的鬍鬚墊索引（-1＝沒 hover）
+      if (crossActive) {
+        // 鬥雞眼：兩瞳一起往鼻子（內下）聚，蓋過跟隨/傾斜
+        eyes.forEach((eye, i) => {
+          state[i].cx = lerp(state[i].cx, CROSS[i].x, smooth(0.2));
+          state[i].cy = lerp(state[i].cy, CROSS[i].y, smooth(0.2));
+        });
+      } else if (gazeW >= 0) {
+        // 看向鬍鬚：兩瞳一起轉向被 hover 的那塊鬍鬚墊中心
+        const tgt = GAZE_W[gazeW];
+        eyes.forEach((eye, i) => {
+          state[i].cx = lerp(state[i].cx, tgt[i].x, smooth(0.2));
+          state[i].cy = lerp(state[i].cy, tgt[i].y, smooth(0.2));
+        });
+      } else if (gazeMode === 'tilt') {
         // 體感：由傾斜算出「共用」的瞳孔位移，兩眼一起平行滾動；再疊加甩動被甩出去的位移
         const tx = clamp(tiltDX * TILT_GAIN + shakePushX, -MAX_TRAVEL, MAX_TRAVEL);
         const ty = clamp(tiltDY * TILT_GAIN + shakePushY, -MAX_TRAVEL, MAX_TRAVEL);
@@ -327,7 +382,7 @@
       // 甩動被甩出去的位移逐幀衰減回 0（沒繼續甩就慢慢歸位）
       shakePushX = lerp(shakePushX, 0, smooth(0.15));
       shakePushY = lerp(shakePushY, 0, smooth(0.15));
-      mouthOpacity = lerp(mouthOpacity, 0, smooth(0.2));
+      mouthOpen = lerp(mouthOpen, 0, smooth(0.15));   // 恢復跟隨：嘴巴慢慢收回閉合
       shakeEnergy *= Math.pow(SHAKE_DECAY, fdt / 16.667); // 沒繼續甩就依時間衰減冷卻
     }
 
@@ -357,9 +412,19 @@
     browState.ty = lerp(browState.ty, bTY, smooth(0.15));
     browState.r[0] = lerp(browState.r[0], bRL, smooth(0.15));
     browState.r[1] = lerp(browState.r[1], bRR, smooth(0.15));
+    // 反邊眉毛上挑：hover 左鬍鬚墊→挑右眉（索引1）、hover 右墊→挑左眉（索引0）；只在 follow 生效
+    const raiseT = [0, 0];
+    if (phase === 'follow') {
+      if (whiskers[0].hover) raiseT[1] = 1;
+      if (whiskers[1].hover) raiseT[0] = 1;
+    }
+    browRaise[0] = lerp(browRaise[0], raiseT[0], smooth(0.15));
+    browRaise[1] = lerp(browRaise[1], raiseT[1], smooth(0.15));
     brows.forEach((b, i) => {
+      const ry = -BROW_RAISE * browRaise[i];                       // 上移＝上挑
+      const rr = BROW_RAISE_ROT * browRaise[i] * (i === 0 ? 1 : -1); // 左右反向＝外八挑起
       b.el.setAttribute('transform',
-        `translate(${browState.tx.toFixed(2)} ${browState.ty.toFixed(2)}) rotate(${browState.r[i].toFixed(2)} ${b.ox} ${b.oy})`);
+        `translate(${browState.tx.toFixed(2)} ${(browState.ty + ry).toFixed(2)}) rotate(${(browState.r[i] + rr).toFixed(2)} ${b.ox} ${b.oy})`);
     });
 
     // ── 生命感晃動：視線移動量「踢」彈簧，彈簧震盪帶動耳朵旋轉＋口鼻平移，停手後回正 ──
@@ -375,30 +440,41 @@
     wobY += wobVY * step;
     wobX = clamp(wobX, -8, 8);   // 上限鉗制：再怎麼猛甩也只在小範圍晃，維持「輕微」不失控
     wobY = clamp(wobY, -8, 8);
+    // hover 鼻子的緩動量：驅動鼻子縮放脈動，也讓鼻子＋鬍鬚墊＋嘴巴整組上移（groupLift）
+    noseHv = lerp(noseHv, crossHover ? 1 : 0, smooth(0.15));
+    const groupLift = noseHv * NOSE_HOVER_LIFT;
     // 耳朵：整耳繞耳根旋轉，右耳幅度略小＋反相一點，兩耳不完全同步更像活的
     const earAng = wobX * EAR_GAIN;
     earLeftEl.setAttribute('transform',  `rotate(${earAng.toFixed(2)} ${EAR_L_PIVOT})`);
     earRightEl.setAttribute('transform', `rotate(${(earAng * -0.85).toFixed(2)} ${EAR_R_PIVOT})`);
     // 嘴巴：隨視線輕微飄移（靜態生命感）＋彈簧晃動（動態）一起平移
     const snoutX = (avgCx * FACE_LEAN + wobX * SNOUT_GAIN).toFixed(2);
-    const snoutY = (avgCy * FACE_LEAN + wobY * SNOUT_GAIN).toFixed(2);
+    const snoutY = (avgCy * FACE_LEAN + wobY * SNOUT_GAIN - groupLift).toFixed(2);  // 減 groupLift＝hover 鼻子時嘴巴上移
     const snoutT = `translate(${snoutX} ${snoutY})`;
-    snoutEls.forEach((el) => el.setAttribute('transform', snoutT));
+    mouthLowerEl.setAttribute('transform', snoutT);
+    // 上嘴：平移 ＋（打轉/暈眩時）以上緣為支點垂直拉長＝下巴掉下來的微張；msy=1 時就是原本 SV-Cat 的嘴
+    const msy = 1 + mouthOpen * MOUTH_OPEN_AMP;
+    normalMouth.setAttribute('transform',
+      `${snoutT} translate(0 ${(MOUTH_PIVOT_Y * (1 - msy)).toFixed(2)}) scale(1 ${msy.toFixed(3)})`);
     // 鼻子＋鬍鬚墊：由晃動幅度（0~1）驅動；鼻子脹、兩側墊被擠壓（繞各自中心＝translate((1-s)·C) scale(s)）
     const wobMag = Math.min(1, Math.hypot(wobX, wobY) / 8);
-    const noseS = 1 + wobMag * NOSE_SCALE_AMP;
+    // hover 鼻子時疊加一個「來回縮放」脈動（幅度＞游標移動的 wobble 縮放）；noseHv 已於上方更新
+    const nosePulse = Math.sin(now / (NOSE_PULSE_PERIOD / (2 * Math.PI))) * NOSE_PULSE_AMP * noseHv;
+    const noseS = 1 + wobMag * NOSE_SCALE_AMP + nosePulse;
+    // 外層 translate(0 -groupLift)＝hover 鼻子時整體上移；內層＝縮放脈動（繞鼻心）
     noseEl.setAttribute('transform',
-      `translate(${(NOSE_CX * (1 - noseS)).toFixed(3)} ${(NOSE_CY * (1 - noseS)).toFixed(3)}) scale(${noseS.toFixed(4)})`);
-    const wsx = 1 - wobMag * WHISKER_SQUEEZE;        // 橫向壓扁
+      `translate(0 ${(-groupLift).toFixed(2)}) translate(${(NOSE_CX * (1 - noseS)).toFixed(3)} ${(NOSE_CY * (1 - noseS)).toFixed(3)}) scale(${noseS.toFixed(4)})`);
+    const wsx = 1 - wobMag * WHISKER_SQUEEZE;        // 橫向壓扁（全域晃動，兩側一起）
     const wsy = 1 + wobMag * WHISKER_SQUEEZE * 0.5;  // 縱向微脹（squash＝被擠壓感）
     whiskers.forEach((w) => {
+      w.hv = lerp(w.hv, w.hover ? 1 : 0, smooth(0.2));  // 該側 hover 量緩動進出
+      const sx = wsx * (1 - w.hv * WHISKER_HOVER_SQ);       // 疊加 hover 擠壓：橫向再壓
+      const sy = wsy * (1 + w.hv * WHISKER_HOVER_SQ * 0.6); // 縱向再微脹
+      const lift = w.hv * WHISKER_LIFT + groupLift;           // 該側 hover 上移 ＋ hover 鼻子整組上移
+      // 外層 translate(0 -lift) 在縮放之後再整體上移；scale 繞各自中心（translate((1-s)·C) scale(s)）
       w.el.setAttribute('transform',
-        `translate(${(w.cx * (1 - wsx)).toFixed(3)} ${(w.cy * (1 - wsy)).toFixed(3)}) scale(${wsx.toFixed(4)} ${wsy.toFixed(4)})`);
+        `translate(0 ${(-lift).toFixed(2)}) translate(${(w.cx * (1 - sx)).toFixed(3)} ${(w.cy * (1 - sy)).toFixed(3)}) scale(${sx.toFixed(4)} ${sy.toFixed(4)})`);
     });
-    // 暈眩張嘴淡入的同時，正常嘴形淡出（兩者互斥，避免黑塊重疊）
-    dizzyMouth.style.opacity = mouthOpacity.toFixed(3);
-    normalMouth.style.opacity = (1 - mouthOpacity).toFixed(3);
-
     requestAnimationFrame(tick);
   }
   requestAnimationFrame(tick);

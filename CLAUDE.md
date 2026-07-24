@@ -22,7 +22,7 @@
 |---|---|
 | `follow` | 兩顆瞳孔各自朝游標轉，位移量隨距離增加、夾在眼白內，緩動平順；眼白內的月牙陰影隨視線改變厚薄/位置（受光面滑動）、眉毛也隨視線微幅上下＋傾斜 |
 | `spin` | 被晃暈觸發：瞳孔繞著「暈眩定位」螺旋打轉、半徑收斂到 0，順勢落定 |
-| `dizzy` | 定格成暈眩表情（瞳孔歪位＋張嘴淡入），停留 `DIZZY_DUR` 後自動回 `follow` |
+| `dizzy` | 定格成暈眩表情（瞳孔歪位＋嘴巴維持微張），停留 `DIZZY_DUR` 後自動回 `follow` |
 
 **關鍵設計（改動前必讀）**
 - 瞳孔用眼白（`#eye-left` / `#eye-right`）中心當支點算角度，**不是**用瞳孔自己——避免瞳孔移動後回授抖動。
@@ -48,10 +48,16 @@
   - **嘴巴**：`#mouth-normal`、`#mouth-lower` 套**同一個** `translate` 一起平移（刻意不包 `<g>`、不動 DOM 順序，避免影響疊層）；平移＝隨視線方向的輕微飄移（`FACE_LEAN`，靜態成分）＋彈簧晃動（`SNOUT_GAIN`，動態成分）。
   - **鼻子**：`#nose` 不平移，改成由晃動幅度（`wobMag = min(1, hypot(wobX,wobY)/8)`）驅動的**縮放脈動**（移動時脹一下再回，最多 `NOSE_SCALE_AMP` 8%）。繞鼻心縮放＝`translate((1-s)·C) scale(s)`，鼻心 `C=(181.784,220.463)`（取自 `#nose` 圓弧圓心）。
   - **鬍鬚墊**：`#whisker-left` / `#whisker-right`（鼻子兩側白墊）跟鼻子**同源**（同一個 `wobMag`）做 squash＝**橫向壓扁 `scaleX=1-wobMag·WHISKER_SQUEEZE`＋縱向微脹 `scaleY=1+…·0.5`**，繞各自中心（左 159,230／右 206,230）＝鼻子脹的同時兩側被擠壓一下的感覺。
+- **鼻子鬥雞眼＋鬍鬚墊 hover（2026-07-24 加）**：靠三塊**透明熱區**（`#hit-nose`／`#hit-whisker-left`／`#hit-whisker-right`，`fill="none" pointer-events="all"`，永不移動）偵測 hover／點擊，**刻意與會動的視覺圖層分離**——否則圖層一動就把游標甩出去、hover 抖動。熱區排在 SVG 最上層，鼻子熱區排最後（與鬍鬚墊中央重疊處由鼻子勝出）。
+  - **鬥雞眼**：游標**停在鼻子上**（`crossHover`）或**點一下**（`crossClickUntil`＝維持 `CROSS_CLICK_DUR`）→ `follow` 時兩瞳一起 lerp 到 `CROSS`（左瞳右、右瞳左＝往鼻子內聚；`x` 越大越鬥、`y` 越小越往上），蓋過跟隨/傾斜；離開鼻子即回跟隨。只在 `follow` 生效，`spin`／`dizzy` 不受影響。
+  - **整組上移**：hover 鼻子時（`noseHv` 0→1 緩動）算出共用 `groupLift`（`NOSE_HOVER_LIFT`），讓**鼻子＋兩塊鬍鬚墊＋嘴巴（上嘴＋下嘴唇）**一起往上平移一點，離開復原。
+  - **鼻子縮放脈動**：hover 鼻子時鼻子額外疊加一個 `sin` **來回縮放**（`NOSE_PULSE_AMP`，幅度＞游標移動的 `NOSE_SCALE_AMP`＝停在鼻子上脈動更明顯），週期 `NOSE_PULSE_PERIOD`；離開鼻子 `noseHv` 淡出、脈動自然停在原尺寸。
+  - **鬍鬚墊 hover**：hover **哪一側**就那側 `w.hv`（0→1 緩動）驅動**微上移**（`WHISKER_LIFT`）＋**微擠壓**（`WHISKER_HOVER_SQ`：橫壓縱脹），與全域晃動擠壓相乘疊加。同時觸發兩個聯動：
+    - **瞳孔看向那塊鬍鬚**：`follow` 時兩瞳一起 lerp 到 `GAZE_W[hover側]`（用眼白中心指向該墊中心 `gazeAt()` 算出的位移，`GAZE_TRAVEL` 控距離），優先序在鬥雞眼之後、一般跟隨之前。
+    - **反邊眉毛上挑**：hover 左墊→挑**右**眉、hover 右墊→挑**左**眉（`browRaise[]` 0→1 緩動）＝上移 `BROW_RAISE`＋外八 `BROW_RAISE_ROT`；疊在既有眉毛跟隨 transform 上。
 - **暈眩表情由圖層開關達成**，不換整張 SVG：
   - `#pupil-left` / `#pupil-right` 是 `<circle r=10.5>`（原為 path，2026-07-23 放大並改成 circle），靠 `transform="translate()"` 平移到 `DIZZY` 陣列指定的位置。
-  - `#mouth-normal`（正常嘴形）與 `#dizzy-mouth`（張嘴橢圓）**互斥淡入淡出**，避免黑塊重疊。
-  - `#dizzy-mouth` 在 SVG 中刻意排在兩塊白色鬍鬚墊**之前**（＝底層），讓白墊蓋住橢圓上緣。
+  - **暈眩嘴巴＝原本 SV-Cat 的嘴垂直拉長（2026-07-24 改）**：不再切換成張嘴橢圓（`#dizzy-mouth` 已移除）。改用 `mouthOpen`（0→1）給 `#mouth-normal` 疊一層**以上緣（`MOUTH_PIVOT_Y`）為支點的 scaleY**（最多 `1+MOUTH_OPEN_AMP`）＝下巴掉下來的微張。`mouthOpen` 在 `spin` **隨打轉進度 `p` 漸增**（眼球快轉時嘴巴慢慢被拉長，非瞬切）、`dizzy` 維持 1、`follow` 緩降回 0（閉合）。`#mouth-lower` 只跟口鼻平移、不拉長。
 
 ## 可調手感參數（index.html `<script>` 最上方一段）
 
@@ -64,6 +70,8 @@
 | `SHAKE_DECAY` | 0.92 | 每幀甩動能量衰減，越接近 1 越容易累積 |
 | `SPIN_DUR` / `SPIN_TURNS` / `SPIN_RADIUS` | 850 / 3.5 / 22 | 打轉時長（ms）／圈數／起始半徑 |
 | `DIZZY_DUR` | 1700 | 暈眩表情停留時長（ms） |
+| `MOUTH_OPEN_AMP` | 0.4 | 暈眩時嘴巴垂直拉長的最大幅度（0.4＝最多高 40%＝微張；想更開調大） |
+| `MOUTH_PIVOT_Y` | 230 | 嘴巴拉長支點 y（取上嘴上緣＝往下延伸、上緣不動） |
 | `DIZZY` | `[{x:20,y:10},{x:-20,y:-10}]` | 暈眩時左／右瞳孔相對眼球中心的位移（取自 SV-Cat-2.svg） |
 | `TILT_MAX_DEG` | 28 | 手機傾斜到幾度，瞳孔就到最大位移（越小越靈敏） |
 | `TILT_X_SIGN` / `TILT_Y_SIGN` | 1 / 1 | 傾斜方向校正：左右或上下跟直覺相反時改成 `-1` |
@@ -77,10 +85,19 @@
 | `NOSE_SCALE_AMP` | 0.07 | 鼻子縮放的最大幅度（0.07＝最多脹 7%） |
 | `WHISKER_SQUEEZE` | 0.05 | 鬍鬚墊被擠壓幅度（0.05＝最多橫壓 5%、縱脹 2.5%） |
 | `FACE_LEAN` | 0.08 | 口鼻隨視線方向的輕微飄移（生命感的「靜態」成分） |
+| `CROSS` | `[{x:23,y:8},{x:-23,y:8}]` | 鬥雞眼時左／右瞳往鼻子聚的位移（x 越大越鬥、y 越小越往上；勿讓 √(x²+y²) 超過 ~27 否則出眼眶） |
+| `CROSS_CLICK_DUR` | 650 | 點一下鼻子後鬥雞眼維持的時長（ms）；hover 則停在鼻子上就維持 |
+| `NOSE_HOVER_LIFT` | 5 | hover 鼻子時鼻子＋鬍鬚墊＋嘴巴整組上移量（SVG 單位） |
+| `NOSE_PULSE_AMP` | 0.11 | hover 鼻子時鼻子來回縮放的幅度（＞游標移動的 `NOSE_SCALE_AMP` 才明顯） |
+| `NOSE_PULSE_PERIOD` | 760 | hover 鼻子縮放脈動的週期（ms，越小跳越快） |
+| `WHISKER_LIFT` | 4 | hover 該側鬍鬚墊的上移量（SVG 單位） |
+| `WHISKER_HOVER_SQ` | 0.09 | hover 該側鬍鬚墊被擠壓的幅度（橫壓、縱向微脹） |
+| `GAZE_TRAVEL` | 22 | hover 鬍鬚墊時兩瞳「看向」它的位移量（＜MAX_TRAVEL） |
+| `BROW_RAISE` / `BROW_RAISE_ROT` | 7 / 10 | 反邊眉毛上挑的上移量（SVG 單位）／外八角度 |
 
 ## SVG 素材更新流程
 1. 內嵌在 `index.html` 的 SVG 是 `素材/SV-Cat.svg` 的副本，額外加了互動用的 id：
-   `#eye-left`、`#eye-right`（眼白 path）、`#eye-light-left`、`#eye-light-right`（眼白內月牙陰影的「受光圓」，會動）、`#pupil-left`、`#pupil-right`、`#brow-left`、`#brow-right`、`#mouth-normal`、`#dizzy-mouth`、`#ear-left`、`#ear-right`（整耳 `<g>`，生命感旋轉用）、`#nose`、`#mouth-lower`（口鼻晃動用）、`#whisker-left`、`#whisker-right`（鬍鬚墊擠壓用）。
+   `#eye-left`、`#eye-right`（眼白 path）、`#eye-light-left`、`#eye-light-right`（眼白內月牙陰影的「受光圓」，會動）、`#pupil-left`、`#pupil-right`、`#brow-left`、`#brow-right`、`#mouth-normal`（暈眩時垂直拉長微張）、`#ear-left`、`#ear-right`（整耳 `<g>`，生命感旋轉用）、`#nose`、`#mouth-lower`（口鼻晃動用）、`#whisker-left`、`#whisker-right`（鬍鬚墊擠壓用）、`#hit-nose`／`#hit-whisker-left`／`#hit-whisker-right`（透明互動熱區，永不移動、勿套 transform）。
 2. 設計檔更新時，重新比對正本 SVG 與內嵌副本的差異、只搬有變動的 path，**務必保留上述 id**。
    - ℹ️ **右耳為左耳鏡射**：2026-07-23 起右耳＝左耳水平鏡射（`x' = 364 - x`），**素材正本 `SV-Cat.svg` 與內嵌副本已同步一致**。要改耳朵就左右一起改、維持對稱，別只改單邊。
 3. 素材設計來源（Figma，肉狗＆吉祥物）：
@@ -92,7 +109,9 @@
 - 瀏覽器開啟：貓頭置中、縮放視窗不跑版。
 - 瞳孔即時且平順跟隨游標、不出眼眶。
 - 游標移動時耳朵／鼻子／嘴巴會輕微 Q 彈晃動（生命感），停手後彈性回正；狂甩也被 clamp 住不失控。
-- 快速來回甩游標會觸發：螺旋打轉 → 暈眩定格（瞳孔歪位＋張嘴）→ 自動恢復。
+- 快速來回甩游標會觸發：螺旋打轉（嘴巴隨打轉漸拉長微張）→ 暈眩定格（瞳孔歪位＋嘴巴微張）→ 自動恢復。
 - 暈完後游標移動即回跟隨；需重新甩一輪才會再暈，不會連環觸發。
+- 游標**停在鼻子上／點鼻子**：兩瞳變鬥雞眼（往鼻子聚）＋鼻子來回縮放脈動＋鼻子/鬍鬚墊/嘴巴整組上移；離開即復原。
+- 游標**停在單側鬍鬚墊**：該側微上移＋微擠壓＋兩瞳看向那塊鬍鬚＋**反邊眉毛上挑**；離開即回正。
 - **手機（iOS 首次觸碰畫面自動授權、無按鈕）**：傾斜手機瞳孔往傾斜方向滾；大力來回甩動手機觸發暈眩；暈完自動恢復。
 - 維持單檔、無外部相依。
